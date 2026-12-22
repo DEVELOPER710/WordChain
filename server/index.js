@@ -16,7 +16,7 @@ app.get('/health', (_, res) => res.json({ status: 'ok', activeRooms: rooms.size,
 const alive = (r) => r.players.filter((p) => p.alive);
 const words = (r) => r.sentence.map((s) => s.word);
 const send = (r) => {
-  const { timer, seq, ...state } = r;
+  const { timer, seq, usedStarters, ...state } = r;
   io.to(r.code).emit('room_state', {
     ...state, currentSentence: r.sentence,
     turnRemaining: r.turnEndsAt ? r.turnEndsAt - Date.now() : 0,
@@ -28,7 +28,7 @@ function newRoom(isPublic) {
   do code = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('');
   while (rooms.has(code));
   const r = { code, isPublic, status: 'lobby', hostId: null, players: [], sentence: [], completedSentences: [],
-    currentTurnPlayerId: null, turnEndsAt: null, turnDuration: 10, lastEvent: null, winner: null, longest: 0, seq: 0, timer: null };
+    currentTurnPlayerId: null, turnEndsAt: null, turnDuration: 10, lastEvent: null, winner: null, longest: 0, seq: 0, timer: null, usedStarters: new Set() };
   rooms.set(code, r);
   return r;
 }
@@ -88,8 +88,7 @@ async function submit(r, p, raw) {
   add(r, p, word);
   io.to(r.code).emit('word_accepted', { playerId: p.id, word, currentSentence: r.sentence });
   if (!endsSentence(word) && !v.ends) { r.lastEvent = null; return startTurn(r); }
-  const next = await starter();
-  if (r.seq !== seq) return;
+  const next = starter(r.usedStarters);
   const sentence = words(r).join(' ');
   r.completedSentences.push(sentence);
   eliminate(r, p, word, 'You ended the sentence. That is fatal here.', true);
@@ -145,13 +144,12 @@ io.on('connection', (socket) => {
     const r = [...rooms.values()].find((x) => x.isPublic && x.status === 'lobby' && x.players.length < 20);
     r ? enter(r, d.nickname) : fresh(true, d.nickname);
   });
-  on('start_game', async () => {
+  on('start_game', () => {
     const r = mine();
     if (!r || r.hostId !== socket.id || r.status !== 'lobby') return;
     if (r.players.length < 2) return fail('You need at least 2 players.');
     r.status = 'starting';
-    const first = await starter();
-    if (rooms.get(r.code) !== r) return;
+    const first = starter(r.usedStarters);
     r.players.sort(() => Math.random() - 0.5).forEach((p) => Object.assign(p, { alive: true, turns: 0, best: 0 }));
     Object.assign(r, { status: 'playing', completedSentences: [], lastEvent: null, winner: null, longest: 1,
       currentTurnPlayerId: null, sentence: [{ word: first, playerId: null, nickname: 'Referee' }] });
